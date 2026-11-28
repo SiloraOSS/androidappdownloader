@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
+import android.os.SystemClock
 import io.github.edrock200.appdownloader.data.AppEntry
 import io.github.edrock200.appdownloader.data.BackgroundInstallBlock
 import io.github.edrock200.appdownloader.data.History
@@ -145,6 +146,7 @@ class AppController(
     private var confirmationHost: ((Intent) -> Unit)? = null
     private var confirmationResume = 0
     private var openedConfirmation: Pair<String, Int>? = null
+    private val confirmationRecoveryDeadlines = mutableMapOf<String, Long>()
     private var reconcileJob: Job? = null
     private var shizukuRecoveryJob: Job? = null
     private val installResultErrors = CoroutineExceptionHandler { _, error ->
@@ -159,6 +161,7 @@ class AppController(
     companion object {
         /** Operation id used for updating this app itself. */
         const val SELF_UPDATE_ID = SiloraUpdater.ID
+        private const val CONFIRMATION_RECOVERY_MS = 60_000L
         private const val SHIZUKU_RECOVERY_MS = 10 * 60_000L
     }
     private val apkDir get() = File(context.cacheDir, "apks")
@@ -626,7 +629,9 @@ class AppController(
             // Let the normal result win over device reconciliation during an activity transition.
             delay(750)
             installResults.withLock {
-                for (entry in managedEntries()) {
+                val entries = managedEntries()
+                confirmationRecoveryDeadlines.keys.retainAll(entries.mapNotNull { it.installAttempt?.id }.toSet())
+                for (entry in entries) {
                     val attempt = entry.installAttempt ?: continue
                     if (attempt.id in dispatchedAttempts) continue
                     val installed = InstalledApps.get(context, attempt.packageName)
@@ -643,6 +648,7 @@ class AppController(
                             (confirmationHost == null || opened.second == confirmationResume)) continue
                         val sealed = if (Build.VERSION.SDK_INT >= 26) session.isSealed else session.isActive
                         if (!attempt.needsConfirmation && sealed) continue
+                        if (attempt.needsConfirmation && awaitingConfirmationResult(attempt.id, session)) continue
                     }
                     // Shizuku can still be writing the APK after a process restart. Its normal
                     // dispatch already waits for the result before reaching this point.
@@ -660,6 +666,24 @@ class AppController(
             }
             refreshInstallRestore()
         }.also { reconcileJob = it }
+    }
+
+    private fun awaitingConfirmationResult(attemptId: String, session: PackageInstaller.SessionInfo): Boolean {
+        if (session.isActive) {
+            confirmationRecoveryDeadlines.remove(attemptId)
+            return true
+        }
+        // The activity can resume before Android has started verification or sent its result.
+        val now = SystemClock.elapsedRealtime()
+        val deadline = confirmationRecoveryDeadlines.getOrPut(attemptId) {
+            scope.launch {
+                delay(CONFIRMATION_RECOVERY_MS)
+                reconcileJob?.join()
+                reconcileInstallAttempts()
+            }
+            now + CONFIRMATION_RECOVERY_MS
+        }
+        return now < deadline
     }
 
     private fun abandonInstallSession(sessionId: Int) {
