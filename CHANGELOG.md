@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-11-28
+
+This is likely the final release of the standalone Silora Updater. We may release another update
+if a critical bug comes up. The updater built into Silora is now the preferred way to update.
+
+### Fixed
+- Keep Silora installs from being marked as canceled while Android finishes the installation
+  after you approve the system prompt.
+
 ## [1.1.1] - 2026-11-22
 
 ### Changed
